@@ -1,41 +1,37 @@
 import pandas as pd, matplotlib
-matplotlib.use("Agg")                      # pəncərə açmır, qrafiki fayla yazır (VS Code-da xəta verməz)
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error as mae
 
-# ===== 1. İdxal və yoxlama (orijinal fayl dəyişdirilmir) =====
 ham = pd.read_csv("qrup5_qiymetler.csv", encoding="utf-8-sig")
 print(ham.shape, ham.dtypes, ham.isna().sum(), "Təkrar:", ham.duplicated().sum(), sorted(ham["mehsul"].unique()), ham["qiymet"].describe(), sep="\n")
 
-# ===== 2. Təmizləmə =====
 M = ["Çörək (ədəd)", "Süd (1 L)", "Benzin (1 L)", "Düyü (1 kq)", "Tərəvəz yağı (1 L)"]
-acar = lambda s: str(s).strip().lower().replace("ı", "i")      # yazılış fərqini aradan qaldırır
+acar = lambda s: str(s).strip().lower().replace("ı", "i")
 ad = {acar(m): m for m in M}
 df = ham.assign(mehsul=ham["mehsul"].map(lambda s: ad[acar(s)]),
                 qiymet=pd.to_numeric(ham["qiymet"].astype(str).str.replace(",", "."), errors="coerce"))
-df = df.groupby(["ay", "mehsul"], as_index=False)["qiymet"].median()   # təkrar sətirləri birləşdirir
-p = df.pivot(index="ay", columns="mehsul", values="qiymet")[M]         # sətir = ay, sütun = məhsul
-p = p.mask(p <= 0)                                                     # 0 qiymət = boş
+df = df.groupby(["ay", "mehsul"], as_index=False)["qiymet"].median()
+p = df.pivot(index="ay", columns="mehsul", values="qiymet")[M]
+p = p.mask(p <= 0)
 med = p.rolling(5, center=True, min_periods=1).median()
-kenar = (p / med - 1).abs() > 0.30                                     # qeyri-real sıçrayış (məs. 25.6)
+kenar = (p / med - 1).abs() > 0.30
 bos_say, kenar_say = int(p.isna().sum().sum()), int(kenar.sum().sum())
-p = p.mask(kenar).interpolate(limit_direction="both").round(3)         # boşluğu interpolyasiya ilə doldur
+p = p.mask(kenar).interpolate(limit_direction="both").round(3)
 assert len(p) == 36 and p.notna().all().all()
 p.to_csv("qrup5_qiymetler_temiz.csv", encoding="utf-8-sig")
 
-# ===== 3. Təhlil =====
 def artim_sinfi(faiz):
     return "Yüksək artım" if faiz >= 20 else "Orta artım" if faiz >= 8 else "Sabit" if faiz >= 0 else "Ucuzlama"
 d = (p.iloc[-1] / p.iloc[0] - 1) * 100
 dey = pd.DataFrame({"Dəyişmə (%)": d, "Sinif": d.map(artim_sinfi)}).sort_values("Dəyişmə (%)", ascending=False)
 ayliq = p.pct_change().iloc[1:] * 100
-sic = pd.DataFrame({"Ay": ayliq.idxma(), "Ən böyük aylıq artım (%)": ayliq.max()})
+sic = pd.DataFrame({"Ay": ayliq.idxmax(), "Ən böyük aylıq artım (%)": ayliq.max()})
 ind = p / p.iloc[0] * 100
 ind["Səbət indeksi"] = ind.mean(axis=1)
 print(dey.round(2), sic.round(2), sep="\n")
 
-# ===== 4. Qrafiklər =====
 x = pd.to_datetime(p.index)
 fig, ox = plt.subplots(1, 3, figsize=(20, 5))
 p.set_axis(x).plot(ax=ox[0], title="Qiymətlər (AZN)")
@@ -44,14 +40,12 @@ dey["Dəyişmə (%)"].sort_values().plot.barh(ax=ox[2], title="36 ayda dəyişm�
 plt.tight_layout(); plt.savefig("qrafikler.png", dpi=150); plt.close()
 print(f"Nəticə: ən çox {dey.index[0]} (+{dey.iloc[0, 0]:.1f}%), ən az {dey.index[-1]} (+{dey.iloc[-1, 0]:.1f}%) bahalaşıb; səbət indeksi {ind['Səbət indeksi'].iloc[-1]:.1f}.")
 
-# ===== 5. Model: Düyü, ilk 30 ay təlim, son 6 ay test =====
 y, X = p["Düyü (1 kq)"].values, pd.DataFrame({"ay_no": range(1, 37)})
 model = LinearRegression().fit(X[:30], y[:30])
 mt, mn = mae(y[30:], model.predict(X[30:])), mae(y[30:], [y[29]] * 6)   # trend və naiv baza
 hokm = "daha dəqiqdir" if mt < 0.9 * mn else "təxminən eynidir" if mt <= 1.1 * mn else "zəifdir"
 print(f"MAE trend {mt:.3f}, naiv {mn:.3f}; aylıq artım {model.coef_[0]:.3f} AZN; trend naivdən {hokm}.")
 
-# ===== 6. Hesabat: Excel + 1 səhifəlik mətn =====
 with pd.ExcelWriter("qrup5_hesabat.xlsx") as w:
     p.to_excel(w, sheet_name="Təmiz qiymətlər"); dey.to_excel(w, sheet_name="Dəyişmə"); ind.to_excel(w, sheet_name="Səbət indeksi")
     sic.to_excel(w, sheet_name="Sıçrayışlar")
